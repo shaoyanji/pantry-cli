@@ -14,16 +14,14 @@ import (
 )
 
 type Client struct {
-	Base    string
-	APIKey  string
-	Client  *http.Client
+	PantryID string
+	Client   *http.Client
 }
 
-func NewClient(apiKey string) *Client {
+func NewClient(pantryID string) *Client {
 	return &Client{
-		Base:   "https://getpantry.cloud/apiv1",
-		APIKey: apiKey,
-		Client: &http.Client{Timeout: 30 * time.Second},
+		PantryID: pantryID,
+		Client:   &http.Client{Timeout: 30 * time.Second},
 	}
 }
 
@@ -36,11 +34,11 @@ func (c *Client) do(method, path string, body interface{}) ([]byte, error) {
 		}
 		buf = bytes.NewReader(js)
 	}
-	req, err := http.NewRequest(method, c.Base+path, buf)
+	url := "https://getpantry.cloud/apiv1/pantry/" + c.PantryID + path
+	req, err := http.NewRequest(method, url, buf)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -60,8 +58,8 @@ func (c *Client) do(method, path string, body interface{}) ([]byte, error) {
 }
 
 func loadConfig() string {
-	if key := os.Getenv("PANTRY_API_KEY"); key != "" {
-		return key
+	if id := os.Getenv("PANTRY_API_KEY"); id != "" {
+		return id
 	}
 	return ""
 }
@@ -70,46 +68,20 @@ func main() {
 	root := &cobra.Command{
 		Use:   "pantry",
 		Short: "GetPantry Cloud JSON Storage CLI",
-		Long:  "CRUD for Pantry baskets and items. Auth via PANTRY_API_KEY.",
+		Long:  "CRUD for Pantry baskets. Auth via PANTRY_API_KEY (pantry ID).",
 	}
 
-	// Basket commands
-	basketCreateCmd := &cobra.Command{
-		Use:   "basket-create <basketId> [--description <text>]",
-		Short: "Create a new basket",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			key := loadConfig()
-			if key == "" {
-				return fmt.Errorf("PANTRY_API_KEY not set")
-			}
-			desc, _ := cmd.Flags().GetString("description")
-			payload := map[string]string{
-				"name":        args[0],
-				"description": desc,
-			}
-			client := NewClient(key)
-			out, err := client.do("POST", "/baskets", payload)
-			if err != nil {
-				return err
-			}
-			fmt.Println(string(out))
-			return nil
-		},
-	}
-	basketCreateCmd.Flags().String("description", "", "Basket description")
-
-	basketListCmd := &cobra.Command{
-		Use:   "basket-list",
-		Short: "List baskets",
+	infoCmd := &cobra.Command{
+		Use:   "info",
+		Short: "Show pantry info and basket list",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			key := loadConfig()
-			if key == "" {
+			pid := loadConfig()
+			if pid == "" {
 				return fmt.Errorf("PANTRY_API_KEY not set")
 			}
-			client := NewClient(key)
-			out, err := client.do("GET", "/baskets", nil)
+			client := NewClient(pid)
+			out, err := client.do("GET", "/", nil)
 			if err != nil {
 				return err
 			}
@@ -119,16 +91,16 @@ func main() {
 	}
 
 	basketGetCmd := &cobra.Command{
-		Use:   "basket-get <basketId>",
-		Short: "Get basket details",
+		Use:   "basket-get <basketName>",
+		Short: "Get basket contents",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			key := loadConfig()
-			if key == "" {
+			pid := loadConfig()
+			if pid == "" {
 				return fmt.Errorf("PANTRY_API_KEY not set")
 			}
-			client := NewClient(key)
-			out, err := client.do("GET", "/baskets/"+args[0], nil)
+			client := NewClient(pid)
+			out, err := client.do("GET", "/basket/"+args[0], nil)
 			if err != nil {
 				return err
 			}
@@ -137,27 +109,29 @@ func main() {
 		},
 	}
 
-	basketUpdateCmd := &cobra.Command{
-		Use:   "basket-update <basketId> [--name <newName>] [--description <newDesc>]",
-		Short: "Update basket metadata",
+	basketSetCmd := &cobra.Command{
+		Use:   "basket-set <basketName> [--json <json>]",
+		Short: "Create or overwrite basket contents",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			key := loadConfig()
-			if key == "" {
+			pid := loadConfig()
+			if pid == "" {
 				return fmt.Errorf("PANTRY_API_KEY not set")
 			}
-			payload := make(map[string]string)
-			if name, _ := cmd.Flags().GetString("name"); name != "" {
-				payload["name"] = name
+			jsonStr, _ := cmd.Flags().GetString("json")
+			if jsonStr == "" {
+				data, err := io.ReadAll(os.Stdin)
+				if err != nil {
+					return fmt.Errorf("no JSON provided via --json or stdin")
+				}
+				jsonStr = string(data)
 			}
-			if desc, _ := cmd.Flags().GetString("description"); desc != "" {
-				payload["description"] = desc
+			var payload interface{}
+			if err := json.Unmarshal([]byte(jsonStr), &payload); err != nil {
+				return fmt.Errorf("invalid JSON: %w", err)
 			}
-			if len(payload) == 0 {
-				return fmt.Errorf("no update fields provided")
-			}
-			client := NewClient(key)
-			out, err := client.do("PUT", "/baskets/"+args[0], payload)
+			client := NewClient(pid)
+			out, err := client.do("POST", "/basket/"+args[0], payload)
 			if err != nil {
 				return err
 			}
@@ -165,20 +139,19 @@ func main() {
 			return nil
 		},
 	}
-	basketUpdateCmd.Flags().String("name", "", "New basket name")
-	basketUpdateCmd.Flags().String("description", "", "New basket description")
+	basketSetCmd.Flags().String("json", "", "JSON payload for basket contents (object). Reads stdin if omitted.")
 
 	basketDeleteCmd := &cobra.Command{
-		Use:   "basket-delete <basketId>",
+		Use:   "basket-delete <basketName>",
 		Short: "Delete a basket",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			key := loadConfig()
-			if key == "" {
+			pid := loadConfig()
+			if pid == "" {
 				return fmt.Errorf("PANTRY_API_KEY not set")
 			}
-			client := NewClient(key)
-			out, err := client.do("DELETE", "/baskets/"+args[0], nil)
+			client := NewClient(pid)
+			out, err := client.do("DELETE", "/basket/"+args[0], nil)
 			if err != nil {
 				return err
 			}
@@ -187,120 +160,10 @@ func main() {
 		},
 	}
 
-	// Item commands
-	itemAddCmd := &cobra.Command{
-		Use:   "item-add <basketId> [--json <json>]",
-		Short: "Add item(s) to basket (bulk)",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			key := loadConfig()
-			if key == "" {
-				return fmt.Errorf("PANTRY_API_KEY not set")
-			}
-			jsonStr, _ := cmd.Flags().GetString("json")
-			if jsonStr == "" {
-				// Try reading stdin if no flag
-				data, err := io.ReadAll(os.Stdin)
-				if err != nil {
-					return fmt.Errorf("no JSON provided via --json or stdin")
-				}
-				jsonStr = string(data)
-			}
-			var payload interface{}
-			if err := json.Unmarshal([]byte(jsonStr), &payload); err != nil {
-				return fmt.Errorf("invalid JSON: %w", err)
-			}
-			client := NewClient(key)
-			out, err := client.do("POST", "/baskets/"+args[0]+"/items", payload)
-			if err != nil {
-				return err
-			}
-			fmt.Println(string(out))
-			return nil
-		},
-	}
-	itemAddCmd.Flags().String("json", "", "JSON payload (array or object). Reads stdin if omitted.")
-
-	itemListCmd := &cobra.Command{
-		Use:   "item-list <basketId>",
-		Short: "List items in basket",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			key := loadConfig()
-			if key == "" {
-				return fmt.Errorf("PANTRY_API_KEY not set")
-			}
-			client := NewClient(key)
-			out, err := client.do("GET", "/baskets/"+args[0]+"/items", nil)
-			if err != nil {
-				return err
-			}
-			fmt.Println(string(out))
-			return nil
-		},
-	}
-
-	itemUpdateCmd := &cobra.Command{
-		Use:   "item-update <basketId> <itemId> --json <json>",
-		Short: "Update an item",
-		Args:  cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			key := loadConfig()
-			if key == "" {
-				return fmt.Errorf("PANTRY_API_KEY not set")
-			}
-			jsonStr, _ := cmd.Flags().GetString("json")
-			if jsonStr == "" {
-				data, err := io.ReadAll(os.Stdin)
-				if err != nil {
-					return fmt.Errorf("no JSON provided via --json or stdin")
-				}
-				jsonStr = string(data)
-			}
-			var payload interface{}
-			if err := json.Unmarshal([]byte(jsonStr), &payload); err != nil {
-				return fmt.Errorf("invalid JSON: %w", err)
-			}
-			client := NewClient(key)
-			out, err := client.do("PUT", "/baskets/"+args[0]+"/items/"+args[1], payload)
-			if err != nil {
-				return err
-			}
-			fmt.Println(string(out))
-			return nil
-		},
-	}
-	itemUpdateCmd.Flags().String("json", "", "JSON object with updated fields")
-
-	itemDeleteCmd := &cobra.Command{
-		Use:   "item-delete <basketId> <itemId>",
-		Short: "Delete an item from basket",
-		Args:  cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			key := loadConfig()
-			if key == "" {
-				return fmt.Errorf("PANTRY_API_KEY not set")
-			}
-			client := NewClient(key)
-			out, err := client.do("DELETE", "/baskets/"+args[0]+"/items/"+args[1], nil)
-			if err != nil {
-				return err
-			}
-			fmt.Println(string(out))
-			return nil
-		},
-	}
-
-	// Root add
-	root.AddCommand(basketCreateCmd)
-	root.AddCommand(basketListCmd)
+	root.AddCommand(infoCmd)
 	root.AddCommand(basketGetCmd)
-	root.AddCommand(basketUpdateCmd)
+	root.AddCommand(basketSetCmd)
 	root.AddCommand(basketDeleteCmd)
-	root.AddCommand(itemAddCmd)
-	root.AddCommand(itemListCmd)
-	root.AddCommand(itemUpdateCmd)
-	root.AddCommand(itemDeleteCmd)
 
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
